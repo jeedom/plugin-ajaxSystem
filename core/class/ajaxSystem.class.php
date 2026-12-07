@@ -20,6 +20,7 @@
 require_once __DIR__  . '/../../../../core/php/core.inc.php';
 
 class ajaxSystem extends eqLogic {
+  const SESSION_EXPIRED_MESSAGE = 'ajaxSystem::sessionExpired';
   /*     * *************************Attributs****************************** */
 
   /*     * ***********************Methode static*************************** */
@@ -138,6 +139,9 @@ class ajaxSystem extends eqLogic {
       }
     }
     $message = json_encode($_error);
+    if (preg_match('/\bHTTP 401\b/', $message)) {
+      return true;
+    }
     foreach (array('Wrong session token', 'Invalid session token', 'Session token is invalid', 'Session token expired', 'Session token has expired', 'Session token is expired', 'User is not authorized') as $error) {
       if (stripos($message, $error) !== false) {
         return true;
@@ -180,7 +184,9 @@ class ajaxSystem extends eqLogic {
         $data = self::request('/refresh', array('userId' => $userId, 'refreshToken' => $refreshToken), 'POST');
       } catch (\Exception $e) {
         if (self::isSessionError(array('error' => $e->getMessage())) || preg_match('/wrong session refresh token|invalid refresh token|refresh token.*expired/i', $e->getMessage())) {
-          throw new \Exception(__('Session Ajax expirée ou révoquée. Reconnectez-vous au compte Ajax depuis la configuration du plugin.', __FILE__) . ' ' . $e->getMessage());
+          $message = __('Session Ajax expirée ou révoquée. Reconnectez-vous au compte Ajax depuis la configuration du plugin (Plugins -> Gestion des plugins -> Ajax Systems -> Se connecter). Sans double authentification, Ajax limite la session à 7 jours ; avec la double authentification, elle dure 1 an.', __FILE__);
+          message::add('ajaxSystem', $message, '', self::SESSION_EXPIRED_MESSAGE);
+          throw new \Exception($message . ' ' . $e->getMessage());
         }
         throw $e;
       }
@@ -229,12 +235,13 @@ class ajaxSystem extends eqLogic {
       throw new Exception(__('URL d\'accès externe de votre Jeedom invalide. Merci de la configurer dans Réglage -> Système -> Configuration puis onglet Réseaux'));
     }
     $totp = preg_replace('/\s+/', '', (string) $_totp);
-    if ($totp !== '' && !preg_match('/^[0-9]{6}$/', $totp)) {
-      throw new Exception(__('Le code de double authentification doit comporter 6 chiffres.', __FILE__));
+    if ($totp !== '' && !preg_match('/^[0-9]{4,6}$/', $totp)) {
+      throw new Exception(__('Le code de double authentification doit comporter de 4 à 6 chiffres.', __FILE__));
     }
     $payload = array(
       'login' => $_username,
-      'passwordHash' => $_password,
+      // Ajax API: never send the plaintext password, only its SHA-256 (hex) digest.
+      'passwordHash' => hash('sha256', (string) $_password),
       'userRole' => 'USER',
       'apikey' => jeedom::getApiKey('ajaxSystem'),
       'url' => network::getNetworkAccess('external')
@@ -254,6 +261,7 @@ class ajaxSystem extends eqLogic {
       config::save('refreshToken', $data['refreshToken'], 'ajaxSystem');
       config::save('userId', $data['userId'], 'ajaxSystem');
       cache::set('ajaxSystem::sessionToken', $data['sessionToken'], 60 * 14);
+      message::removeAll('ajaxSystem', self::SESSION_EXPIRED_MESSAGE);
       log::add('ajaxSystem', 'debug', '[login] Session Ajax enregistrée' . ($totp !== '' ? ' (double authentification)' : ''));
     } finally {
       flock($lock, LOCK_UN);
