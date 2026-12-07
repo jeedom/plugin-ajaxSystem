@@ -27,7 +27,7 @@ try {
   ajax::init();
   
   if (init('action') == 'login') {
-    ajaxSystem::login(init('username'),init('password'));
+    ajaxSystem::login(init('username'), init('password'), init('totp'));
     ajax::success();
   }
   

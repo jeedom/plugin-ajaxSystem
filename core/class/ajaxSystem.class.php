@@ -112,7 +112,7 @@ class ajaxSystem extends eqLogic {
           $session = self::getSession($session['sessionToken']);
           continue;
         }
-        throw new \Exception(__('Erreur lors de la requete à Ajax System : ', __FILE__) . $path . ' : ' . json_encode(self::redactSecrets($return)));
+        throw new ajaxSystemApiException(__('Erreur lors de la requete à Ajax System : ', __FILE__) . $path . ' : ' . json_encode(self::redactSecrets($return)));
       }
       if (is_array($return) && isset($return['body'])) {
         return $return['body'];
@@ -126,7 +126,7 @@ class ajaxSystem extends eqLogic {
       return $_data;
     }
     foreach ($_data as $key => $value) {
-      $_data[$key] = preg_match('/password|token|apikey|authorization|autorization/i', (string) $key) ? '[masqué]' : self::redactSecrets($value);
+      $_data[$key] = preg_match('/password|token|apikey|authorization|autorization|totp/i', (string) $key) ? '[masqué]' : self::redactSecrets($value);
     }
     return $_data;
   }
@@ -224,28 +224,51 @@ class ajaxSystem extends eqLogic {
     }
   }
 
-  public static function login($_username, $_password) {
+  public static function login($_username, $_password, $_totp = '') {
     if (trim(network::getNetworkAccess('external')) == '') {
       throw new Exception(__('URL d\'accès externe de votre Jeedom invalide. Merci de la configurer dans Réglage -> Système -> Configuration puis onglet Réseaux'));
     }
+    $totp = preg_replace('/\s+/', '', (string) $_totp);
+    if ($totp !== '' && !preg_match('/^[0-9]{6}$/', $totp)) {
+      throw new Exception(__('Le code de double authentification doit comporter 6 chiffres.', __FILE__));
+    }
+    $payload = array(
+      'login' => $_username,
+      'passwordHash' => $_password,
+      'userRole' => 'USER',
+      'apikey' => jeedom::getApiKey('ajaxSystem'),
+      'url' => network::getNetworkAccess('external')
+    );
+    if ($totp !== '') {
+      $payload['totp'] = $totp;
+    }
     $lock = self::lockSession();
     try {
-      $data = self::request('/login', array(
-        'login' => $_username,
-        'passwordHash' => $_password,
-        'userRole' => 'USER',
-        'apikey' => jeedom::getApiKey('ajaxSystem'),
-        'url' => network::getNetworkAccess('external')
-      ), 'POST');
+      try {
+        // Never retried: a 2FA code is single use and repeated failures lock the Ajax account.
+        $data = self::request('/login', $payload, 'POST');
+      } catch (ajaxSystemApiException $e) {
+        throw new Exception(self::loginErrorHint($e->getMessage(), $totp !== '') . ' ' . $e->getMessage(), $e->getCode(), $e);
+      }
       self::validateSession($data, true);
       config::save('refreshToken', $data['refreshToken'], 'ajaxSystem');
       config::save('userId', $data['userId'], 'ajaxSystem');
       cache::set('ajaxSystem::sessionToken', $data['sessionToken'], 60 * 14);
-      log::add('ajaxSystem', 'debug', '[login] Session Ajax enregistrée');
+      log::add('ajaxSystem', 'debug', '[login] Session Ajax enregistrée' . ($totp !== '' ? ' (double authentification)' : ''));
     } finally {
       flock($lock, LOCK_UN);
       fclose($lock);
     }
+  }
+
+  private static function loginErrorHint($_message, $_withTotp) {
+    if (preg_match('/\b423\b|locked|too many|blocked/i', $_message)) {
+      return __('Compte Ajax temporairement bloqué après plusieurs tentatives : patientez quelques minutes avant de réessayer.', __FILE__);
+    }
+    if ($_withTotp) {
+      return __('Connexion refusée : vérifiez vos identifiants et que le code de double authentification est encore valide (il change toutes les 30 secondes).', __FILE__);
+    }
+    return __('Connexion refusée : vérifiez vos identifiants. Si la double authentification est activée sur votre compte Ajax, renseignez aussi le code à 6 chiffres de votre application d\'authentification.', __FILE__);
   }
 
   public static function refreshToken() {
@@ -557,3 +580,6 @@ class ajaxSystemCmd extends cmd {
   /*     * **********************Getteur Setteur*************************** */
 }
 
+/** Ajax (or the Jeedom cloud) answered with an explicit error, as opposed to a transport failure. */
+class ajaxSystemApiException extends Exception {
+}

@@ -377,6 +377,55 @@ $tests['login shares the renewal lock'] = function () {
   equal(0, count(requestsFor('/refresh')), 'No concurrent refresh during login');
 };
 
+$tests['login without 2FA code keeps the previous payload'] = function () {
+  resetSession();
+  com_http::$handler = function () { return '{"userId":"user-login","sessionToken":"session-login","refreshToken":"refresh-login"}'; };
+  ajaxSystem::login('test@example.com', 'password-secret');
+  $body = requestsFor('/login')[0]['body'];
+  check(!array_key_exists('totp', $body), 'Do not send an empty 2FA field');
+  equal('USER', $body['userRole'], 'Keep user role');
+};
+$tests['login forwards a 2FA code once and never logs it'] = function () {
+  resetSession();
+  com_http::$handler = function () { return '{"userId":"user-login","sessionToken":"session-login","refreshToken":"refresh-login"}'; };
+  ajaxSystem::login('test@example.com', 'password-secret', ' 123 456 ');
+  $logins = requestsFor('/login');
+  equal(1, count($logins), 'Single login request');
+  equal('123456', $logins[0]['body']['totp'], 'Normalized 2FA code');
+  equal(1, $logins[0]['retries'], 'No transport retry for a single-use code');
+  equal('refresh-login', snapshot()['config']['ajaxSystem::refreshToken'], 'Save tokens after 2FA login');
+  check(strpos(implode("\n", log::$entries), '123456') === false, '2FA code leaked in debug log');
+};
+$tests['invalid 2FA code format does not call the cloud'] = function () {
+  foreach (array('12345', '1234567', 'abcdef', '12a456') as $code) {
+    resetSession();
+    expectError(function () use ($code) { ajaxSystem::login('test', 'password-secret', $code); }, '6 chiffres');
+    equal(0, count(snapshot()['requests']), 'Reject malformed code locally');
+  }
+};
+$tests['rejected login explains 2FA and keeps existing tokens'] = function () {
+  resetSession();
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : 400"}'; };
+  expectError(function () { ajaxSystem::login('test', 'password-secret'); }, 'double authentification est activée');
+  equal(1, count(requestsFor('/login')), 'Never replay a rejected login');
+  equal('refresh-old', snapshot()['config']['ajaxSystem::refreshToken'], 'Keep previous refresh token');
+  resetSession();
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : 403","totp":"654321"}'; };
+  $message = expectError(function () { ajaxSystem::login('test', 'password-secret', '654321'); }, 'encore valide');
+  check(strpos($message, '654321') === false, '2FA code leaked in error');
+  resetSession();
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : 423 Locked"}'; };
+  expectError(function () { ajaxSystem::login('test', 'password-secret', '111111'); }, 'temporairement bloqué');
+  equal(1, count(requestsFor('/login')), 'Never retry a locked account');
+};
+$tests['transport failure on login is not mistaken for a 2FA rejection'] = function () {
+  resetSession();
+  com_http::$handler = function () { throw new Exception('cURL timeout'); };
+  $message = expectError(function () { ajaxSystem::login('test', 'password-secret', '123456'); }, 'cURL timeout');
+  check(strpos($message, 'double authentification') === false, 'No 2FA hint on network errors');
+  equal(1, count(requestsFor('/login')), 'Never replay an ambiguous login');
+};
+
 $failed = 0;
 foreach ($tests as $name => $test) {
   try { $test(); echo 'PASS ' . $name . "\n"; } catch (Throwable $error) { $failed++; fwrite(STDERR, 'FAIL ' . $name . ': ' . $error->getMessage() . "\n"); }

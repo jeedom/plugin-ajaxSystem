@@ -36,6 +36,20 @@ Pour la mise en place du lien entre votre Jeedom et votre alarme Ajax, il faut a
 >
 > Une fois le lien fait, toutes les requêtes passent par notre cloud Jeedom mais à aucun moment le cloud ne stocke votre token d'accès, il n'est donc pas possible avec seulement le cloud jeedom d'agir sur votre alarme. Pour toute action, sur celle-ci il faut absolument la combinaison du token d'accès de votre Jeedom et d'une clef connue uniquement de notre cloud.
 
+### Double authentification (2FA)
+
+Si la double authentification est activée sur votre compte Ajax, renseignez en plus le champ **Code 2FA** de la fenêtre de connexion avec le code à 6 chiffres affiché par votre application d'authentification (Google Authenticator, Authy…). Saisissez-le en dernier : il change toutes les 30 secondes.
+
+Le code n'est utilisé qu'une seule fois, au moment de la connexion. Il n'est pas conservé : Jeedom fonctionne ensuite avec le jeton de rafraîchissement fourni par Ajax. Vous n'aurez à saisir un nouveau code que si vous devez reconnecter le plugin.
+
+>**CONSEIL**
+>
+>Vous pouvez aussi créer dans l'application Ajax un utilisateur dédié à Jeedom (compte utilisateur simple, droits limités au strict nécessaire) et l'utiliser pour connecter le plugin. Vous gardez ainsi votre compte principal séparé de Jeedom.
+
+>**IMPORTANT**
+>
+>Après plusieurs tentatives de connexion échouées, Ajax bloque temporairement le compte. Dans ce cas, patientez quelques minutes avant de réessayer.
+
 ### Configuration de la remontée d'événements
 
 Il faut depuis l'application Ajax :
