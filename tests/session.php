@@ -87,6 +87,14 @@ class log {
 }
 class eqLogic {}
 class cmd {}
+class message {
+  public static function add($plugin, $text, $action = '', $logicalId = '') {
+    state(function (&$data) use ($plugin, $text, $logicalId) { $data['messages'][$plugin . '|' . $logicalId] = $text; });
+  }
+  public static function removeAll($plugin = '', $logicalId = '') {
+    state(function (&$data) use ($plugin, $logicalId) { unset($data['messages'][$plugin . '|' . $logicalId]); });
+  }
+}
 function __($message, $file = null) { return $message; }
 function sha512($value) { return hash('sha512', $value); }
 if (!function_exists('mb_strtolower')) {
@@ -397,24 +405,24 @@ $tests['login forwards a 2FA code once and never logs it'] = function () {
   check(strpos(implode("\n", log::$entries), '123456') === false, '2FA code leaked in debug log');
 };
 $tests['invalid 2FA code format does not call the cloud'] = function () {
-  foreach (array('12345', '1234567', 'abcdef', '12a456') as $code) {
+  foreach (array('123', '1234567', 'abcdef', '12a456') as $code) {
     resetSession();
-    expectError(function () use ($code) { ajaxSystem::login('test', 'password-secret', $code); }, '6 chiffres');
+    expectError(function () use ($code) { ajaxSystem::login('test', 'password-secret', $code); }, '4 à 6 chiffres');
     equal(0, count(snapshot()['requests']), 'Reject malformed code locally');
   }
 };
 $tests['rejected login explains 2FA and keeps existing tokens'] = function () {
   resetSession();
-  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : 400"}'; };
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : HTTP 400 Bad Request"}'; };
   expectError(function () { ajaxSystem::login('test', 'password-secret'); }, 'double authentification est activée');
   equal(1, count(requestsFor('/login')), 'Never replay a rejected login');
   equal('refresh-old', snapshot()['config']['ajaxSystem::refreshToken'], 'Keep previous refresh token');
   resetSession();
-  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : 403","totp":"654321"}'; };
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : HTTP 403 Forbidden","totp":"654321"}'; };
   $message = expectError(function () { ajaxSystem::login('test', 'password-secret', '654321'); }, 'encore valide');
   check(strpos($message, '654321') === false, '2FA code leaked in error');
   resetSession();
-  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : 423 Locked"}'; };
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : HTTP 423 lock-1"}'; };
   expectError(function () { ajaxSystem::login('test', 'password-secret', '111111'); }, 'temporairement bloqué');
   equal(1, count(requestsFor('/login')), 'Never retry a locked account');
 };
@@ -424,6 +432,43 @@ $tests['transport failure on login is not mistaken for a 2FA rejection'] = funct
   $message = expectError(function () { ajaxSystem::login('test', 'password-secret', '123456'); }, 'cURL timeout');
   check(strpos($message, 'double authentification') === false, 'No 2FA hint on network errors');
   equal(1, count(requestsFor('/login')), 'Never replay an ambiguous login');
+};
+
+$tests['login sends the SHA-256 of the password, never the plaintext'] = function () {
+  resetSession();
+  com_http::$handler = function () { return '{"userId":"user-login","sessionToken":"session-login","refreshToken":"refresh-login"}'; };
+  ajaxSystem::login('test@example.com', 'password-secret', '1234');
+  $body = requestsFor('/login')[0]['body'];
+  equal(hash('sha256', 'password-secret'), $body['passwordHash'], 'SHA-256 hex digest');
+  equal('1234', $body['totp'], 'Four digit codes are allowed by the Ajax API');
+  check(strpos(json_encode(snapshot()['requests']), 'password-secret') === false, 'Plaintext password sent');
+};
+$tests['expired session raises a single Jeedom message cleared by the next login'] = function () {
+  resetSession(null);
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : HTTP 401 Unauthorized"}'; };
+  expectError(function () { ajaxSystem::refreshToken(); }, 'Reconnectez-vous');
+  expectError(function () { ajaxSystem::refreshToken(); }, '7 jours');
+  $messages = snapshot()['messages'];
+  equal(1, count($messages), 'One deduplicated message');
+  check(strpos($messages['ajaxSystem|' . ajaxSystem::SESSION_EXPIRED_MESSAGE], 'Se connecter') !== false, 'Message explains how to reconnect');
+  com_http::$handler = function () { return '{"userId":"user-login","sessionToken":"session-login","refreshToken":"refresh-login"}'; };
+  ajaxSystem::login('test@example.com', 'password-secret');
+  equal(0, count(snapshot()['messages']), 'Login clears the expiry message');
+};
+$tests['transient refresh failures do not raise the expiry message'] = function () {
+  resetSession(null);
+  com_http::$handler = function () { return '{"state":"nok","error":"Can no post Ajax server : HTTP 503"}'; };
+  expectError(function () { ajaxSystem::refreshToken(); }, 'HTTP 503');
+  check(empty(snapshot()['messages']), 'No message for a temporary outage');
+};
+$tests['a status 401 relayed by the cloud renews the session once'] = function () {
+  resetSession();
+  com_http::$handler = function ($request) {
+    if ($request->path === '/refresh') { return '{"sessionToken":"session-new","refreshToken":"refresh-new"}'; }
+    return $request->query['session_token'] === 'session-old' ? '{"state":"nok","error":"Can no put Ajax server : HTTP 401 Unauthorized"}' : '{"success":true}';
+  };
+  equal(array('success' => true), ajaxSystem::request('/command', array(), 'PUT'), 'Retry with renewed session');
+  equal(1, count(requestsFor('/refresh')), 'Single renewal');
 };
 
 $failed = 0;
