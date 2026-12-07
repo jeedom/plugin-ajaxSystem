@@ -4,6 +4,7 @@
 >
 >Pour rappel s'il n'y a pas d'information sur la mise à jour, c'est que celle-ci concerne uniquement de la mise à jour de documentation, de traduction ou de texte
 
+- Prise en charge de la double authentification (2FA) des comptes Ajax lors de la connexion
 - Correction du niveau de batterie du hub affiché à 1 % après un rafraîchissement
 - Meilleure gestion des groupes en multi-hub
 - Correction des mises à jour en temps réel des groupes et de leur migration sur les installations multi-hubs
