@@ -78,6 +78,16 @@ if (!isConnect('admin')) {
           });
           return;
         }
+        // Close the login dialog, then notify on the page (closing a jeeDialog clears its toasts).
+        var dialog = document.getElementById('div_ajaxSystemLoginAlert')?.closest('div.jeeDialog')
+        if (dialog && dialog._jeeDialog) {
+          dialog._jeeDialog.close()
+          jeedomUtils.showAlert({
+            message: '{{Connexion à Ajax réussie. Vous pouvez maintenant synchroniser vos équipements.}}',
+            level: 'success'
+          })
+          return
+        }
         $('#div_ajaxSystemLoginAlert').showAlert({
           message: '{{Connexion réussie}}',
           level: 'success'
