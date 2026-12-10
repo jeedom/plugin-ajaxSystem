@@ -4,9 +4,22 @@
         "Aucune méthode correspondante à : ": "Keine Methode entsprechend:"
     },
     "plugins\/ajaxSystem\/core\/class\/ajaxSystem.class.php": {
+        "Compte Ajax temporairement bloqué après plusieurs tentatives : patientez quelques minutes avant de réessayer.": "Ihr Ajax-Konto wurde nach mehreren Versuchen vorübergehend gesperrt: Bitte warten Sie einige Minuten, bevor Sie es erneut versuchen.",
+        "Connexion Ajax absente. Reconnectez-vous au compte Ajax depuis la configuration du plugin.": "Keine Ajax-Verbindung. Stellen Sie über die Plugin-Einstellungen erneut eine Verbindung zu Ihrem Ajax-Konto her.",
+        "Connexion refusée : vérifiez vos identifiants et que le code de double authentification est encore valide (il change toutes les 30 secondes).": "Anmeldung abgelehnt: Überprüfen Sie Ihre Anmeldedaten und stellen Sie sicher, dass der Code für die Zwei-Faktor-Authentifizierung noch gültig ist (er ändert sich alle 30 Sekunden).",
+        "Connexion refusée : vérifiez vos identifiants. Si la double authentification est activée sur votre compte Ajax, renseignez aussi le code à 6 chiffres de votre application d\\'authentification.": "Anmeldung abgelehnt: Überprüfen Sie Ihre Anmeldedaten. Wenn die Zwei-Faktor-Authentifizierung für Ihr Ajax-Konto aktiviert ist, geben Sie bitte zusätzlich den 6-stelligen Code aus Ihrer Authentifizierungs-App ein.",
+        "Echec de la requête à Ajax System : ": "Fehler bei der Anfrage an das Ajax-System: ",
         "Erreur lors de la mise à jour des données de :": "Fehler beim Aktualisieren der Daten von:",
         "Erreur lors de la requete à Ajax System : ": "Fehler beim Anfordern von Ajax System:",
-        "Impossible de mettre à jour les tokens d\\'accès, refresh token vide : ": "Zugriffstoken können nicht aktualisiert werden, Aktualisierungstoken leer:"
+        "Impossible de récupérer les groupes pour le hub ": "Die Gruppen für den Hub können nicht abgerufen werden ",
+        "Impossible de verrouiller la session Ajax": "Die Ajax-Sitzung kann nicht gesperrt werden",
+        "Le code de double authentification doit comporter de 4 à 6 chiffres.": "Der Code für die Zwei-Faktor-Authentifizierung muss aus 4 bis 6 Ziffern bestehen.",
+        "Le service Cloud doit utiliser HTTPS.": "Der Cloud-Dienst muss HTTPS verwenden.",
+        "Migration du groupe ": "Migration der Gruppe ",
+        "Réponse Ajax incomplète : jetons de connexion invalides. Réessayez de vous connecter depuis la configuration du plugin.": "Unvollständige Ajax-Antwort: ungültige Anmelde-Token. Versuchen Sie erneut, sich über die Plugin-Einstellungen anzumelden.",
+        "Réponse JSON invalide pour la requête à Ajax System : ": "Ungültige JSON-Antwort auf die Anfrage an das Ajax-System: ",
+        "Session Ajax expirée ou révoquée. Reconnectez-vous au compte Ajax depuis la configuration du plugin (Plugins -> Gestion des plugins -> Ajax Systems -> Se connecter). Sans double authentification, Ajax limite la session à 7 jours ; avec la double authentification, elle dure 1 an.": "Die Ajax-Sitzung ist abgelaufen oder wurde widerrufen. Melden Sie sich über die Plugin-Einstellungen erneut bei Ihrem Ajax-Konto an (Plugins -> Plugin-Verwaltung -> Ajax Systems -> Anmelden). Ohne Zwei-Faktor-Authentifizierung begrenzt Ajax die Sitzungsdauer auf 7 Tage; mit Zwei-Faktor-Authentifizierung beträgt sie 1 Jahr.",
+        "Une connexion Ajax est déjà en cours. Réessayez dans quelques instants.": "Eine Ajax-Verbindung ist bereits im Gange. Bitte versuchen Sie es in wenigen Augenblicken erneut."
     },
     "plugins\/ajaxSystem\/core\/php\/jeeAjaxSystem.php": {
         "Configuration OK": "Konfiguration OK",
@@ -27,9 +40,13 @@
     },
     "plugins\/ajaxSystem\/desktop\/modal\/login.php": {
         "401 - Accès non autorisé": "401 - Nicht autorisierter Zugriff",
+        "Code 2FA": "2FA-Code",
         "Connexion réussie": "Erfolgreiche Verbindung",
+        "Connexion à Ajax réussie. Vous pouvez maintenant synchroniser vos équipements.": "Verbindung zu Ajax erfolgreich hergestellt. Sie können nun Ihre Geräte synchronisieren.",
         "Mot de passe": "Passwort",
         "Nom d'utilisateur (email)": "Benutzername (E-Mail)",
+        "Optionnel (6 chiffres)": "Optional (6 Ziffern)",
+        "Uniquement si la double authentification est activée sur votre compte Ajax : code à 6 chiffres de votre application d'authentification. Saisissez-le en dernier, il change toutes les 30 secondes.": "Nur wenn die Zwei-Faktor-Authentifizierung in Ihrem Ajax-Konto aktiviert ist: 6-stelliger Code aus Ihrer Authentifizierungs-App. Geben Sie diesen Code zuletzt ein, da er sich alle 30 Sekunden ändert.",
         "Valider": "Bestätigen"
     },
     "plugins\/ajaxSystem\/desktop\/php\/ajaxSystem.php": {

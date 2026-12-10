@@ -20,6 +20,15 @@
 require_once __DIR__  . '/../../../../core/php/core.inc.php';
 
 class ajaxSystem extends eqLogic {
+  const SESSION_EXPIRED_MESSAGE = 'ajaxSystem::sessionExpired';
+  const SYNC_STATE = 'ajaxSystem::syncState';
+  // The Jeedom cloud counts requests per IP over 60 s windows.
+  const RATE_LIMIT_WAIT = 60;
+  const RATE_LIMIT_RETRIES = 2;
+
+  // Seconds to wait before retrying a request refused by the cloud rate limit.
+  // 0 in web requests (the browser or proxy would time out first); background tasks set RATE_LIMIT_WAIT.
+  public static $rateLimitWait = 0;
   /*     * *************************Attributs****************************** */
 
   /*     * ***********************Methode static*************************** */
@@ -45,45 +54,187 @@ class ajaxSystem extends eqLogic {
   }
 
   public static function request($_path, $_data = null, $_type = 'GET') {
-    $url = config::byKey('service::cloud::url') . '/service/ajaxSystem';
-    $url .= '?path=' . urlencode(str_replace('{userId}', config::byKey('userId', 'ajaxSystem'), $_path));
-    if ($_path != '/login' && $_path != '/refresh') {
-      $mc = cache::byKey('ajaxSystem::sessionToken');
-      $sessionToken = $mc->getValue();
-      if (trim($mc->getValue()) == '') {
-        $sessionToken = self::refreshToken();
+    $authenticated = ($_path != '/login' && $_path != '/refresh');
+    $session = $authenticated ? self::getSession() : null;
+    $rateLimited = 0;
+    for ($attempt = 0; $attempt < 2; $attempt++) {
+      $path = str_replace('{userId}', $authenticated ? $session['userId'] : '', $_path);
+      $url = config::byKey('service::cloud::url') . '/service/ajaxSystem?path=' . urlencode($path);
+      // Never include tokens in the debug log or in com_http's own error log.
+      log::add('ajaxSystem', 'debug', '[request] ' . $_type . ' ' . $path . ' => ' . json_encode(self::redactSecrets($_data)));
+      if ($authenticated) {
+        $url .= '&session_token=' . urlencode($session['sessionToken']);
       }
-      $url .= '&session_token=' . $sessionToken;
-    }
-    if ($_data !== null && $_type == 'GET') {
-      $url .= '&options=' . urlencode(json_encode($_data));
-    }
-    $request_http = new com_http($url);
-    $request_http->setHeader(array(
-      'Content-Type: application/json',
-      'Autorization: ' . sha512(mb_strtolower(config::byKey('market::username')) . ':' . config::byKey('market::password'))
-    ));
-    log::add('ajaxSystem', 'debug', '[request] ' . $url . ' => ' . json_encode($_data));
-    if ($_type == 'POST') {
-      $request_http->setPost(json_encode($_data));
-    }
-    if ($_type == 'PUT') {
-      $request_http->setPut(json_encode($_data));
-    }
-    $return = json_decode($request_http->exec(60, 3), true);
-    $return = is_json($return, $return);
-    if (isset($return['error']) || isset($return['errors'])) {
-      sleep(rand(1,30));
-      $return = json_decode($request_http->exec(60, 3), true);
+      if ($_data !== null && $_type == 'GET') {
+        $url .= '&options=' . urlencode(json_encode($_data));
+      }
+      $request_http = new com_http($url);
+      $request_http->setLogError(false);
+      $cloudToken = null;
+      if (is_callable(array('repo_market', 'getCloudToken'))) {
+        try {
+          $cloudToken = repo_market::getCloudToken();
+        } catch (Exception $e) {
+          if ($e->getCode() !== 401) {
+            throw $e;
+          }
+        }
+      }
+      if ($cloudToken) {
+        if (strtolower((string) parse_url($request_http->getUrl(), PHP_URL_SCHEME)) !== 'https') {
+          throw new Exception(__('Le service Cloud doit utiliser HTTPS.', __FILE__));
+        }
+        $request_http->setNoSslCheck(false);
+      }
+      $request_http->setHeader(array(
+        'Content-Type: application/json',
+        $cloudToken ? 'Authorization: Bearer ' . $cloudToken : 'Autorization: ' . sha512(mb_strtolower(config::byKey('market::username')) . ':' . config::byKey('market::password'))
+      ));
+      if ($_type == 'POST') {
+        $request_http->setPost(json_encode($_data));
+      }
+      if ($_type == 'PUT') {
+        $request_http->setPut(json_encode($_data));
+      }
+      try {
+        // A timed-out POST/PUT may already have rotated tokens or executed a command.
+        $response = $request_http->exec(60, $_type == 'GET' ? 3 : 1);
+      } catch (\Exception $e) {
+        $message = $e->getMessage();
+        foreach (array($authenticated ? $session['sessionToken'] : '', isset($_data['refreshToken']) ? $_data['refreshToken'] : '', isset($_data['passwordHash']) ? $_data['passwordHash'] : '') as $secret) {
+          if (is_string($secret) && $secret !== '') {
+            $message = str_replace(array($secret, urlencode($secret)), '[masqué]', $message);
+          }
+        }
+        throw new \Exception(__('Echec de la requête à Ajax System : ', __FILE__) . $path . ' : ' . $message);
+      }
+      if ($response === '') {
+        return null;
+      }
+      if (self::isRateLimited($response)) {
+        // The cloud refused the request before forwarding it to Ajax, so even a POST/PUT can be sent again.
+        // /login and /refresh do not wait: /refresh runs under the session lock that other processes wait for.
+        if ($authenticated && self::$rateLimitWait > 0 && $rateLimited < self::RATE_LIMIT_RETRIES) {
+          $rateLimited++;
+          log::add('ajaxSystem', 'info', __('Limite de requêtes du cloud Jeedom atteinte, nouvelle tentative dans ', __FILE__) . self::$rateLimitWait . 's : ' . $path);
+          sleep(self::$rateLimitWait);
+          $attempt--;
+          continue;
+        }
+        throw new \Exception(__('Trop de requêtes envoyées au cloud Jeedom, réessayez dans une minute : ', __FILE__) . $path);
+      }
+      $return = json_decode($response, true);
+      if (json_last_error() !== JSON_ERROR_NONE) {
+        log::add('ajaxSystem', 'debug', '[request] ' . $path . ' : ' . json_last_error_msg() . ' (' . strlen($response) . ' octets) => ' . substr($response, 0, 200));
+        throw new \Exception(__('Réponse JSON invalide pour la requête à Ajax System : ', __FILE__) . $path);
+      }
       $return = is_json($return, $return);
+      if (is_array($return) && (isset($return['error']) || isset($return['errors']) || (isset($return['state']) && $return['state'] == 'nok'))) {
+        if ($authenticated && $attempt == 0 && self::isSessionError($return)) {
+          log::add('ajaxSystem', 'debug', '[request] Session refusée, renouvellement avant une nouvelle tentative');
+          $session = self::getSession($session['sessionToken']);
+          continue;
+        }
+        throw new ajaxSystemApiException(__('Erreur lors de la requete à Ajax System : ', __FILE__) . $path . ' : ' . json_encode(self::redactSecrets($return)));
+      }
+      if (is_array($return) && isset($return['body'])) {
+        return $return['body'];
+      }
+      return $return;
     }
-    if (isset($return['error']) || isset($return['errors'])) {
-      throw new \Exception(__('Erreur lors de la requete à Ajax System : ', __FILE__) . json_encode($return));
+  }
+
+  private static function redactSecrets($_data) {
+    if (!is_array($_data)) {
+      return $_data;
     }
-    if (isset($return['body'])) {
-      return $return['body'];
+    foreach ($_data as $key => $value) {
+      $_data[$key] = preg_match('/password|token|apikey|authorization|autorization|totp/i', (string) $key) ? '[masqué]' : self::redactSecrets($value);
     }
-    return $return;
+    return $_data;
+  }
+
+  // Plain-text 429 answer of the cloud rate limiter ("Too many requests, please try again later.").
+  private static function isRateLimited($_response) {
+    $response = ltrim((string) $_response);
+    return $response !== '' && $response[0] !== '{' && $response[0] !== '[' && stripos(substr($response, 0, 200), 'Too many requests') !== false;
+  }
+
+  private static function isSessionError($_error) {
+    foreach (array('code', 'status', 'statusCode', 'httpCode') as $key) {
+      if (isset($_error[$key]) && is_numeric($_error[$key]) && (int) $_error[$key] == 401) {
+        return true;
+      }
+    }
+    $message = json_encode($_error);
+    if (preg_match('/\bHTTP 401\b/', $message)) {
+      return true;
+    }
+    foreach (array('Wrong session token', 'Invalid session token', 'Session token is invalid', 'Session token expired', 'Session token has expired', 'Session token is expired', 'User is not authorized') as $error) {
+      if (stripos($message, $error) !== false) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static function lockSession() {
+    $lock = fopen(jeedom::getTmpFolder('ajaxSystem') . '/session.lock', 'c');
+    if ($lock === false) {
+      throw new \Exception(__('Impossible de verrouiller la session Ajax', __FILE__));
+    }
+    $deadline = microtime(true) + 70;
+    do {
+      if (flock($lock, LOCK_EX | LOCK_NB)) {
+        return $lock;
+      }
+      usleep(100000);
+    } while (microtime(true) < $deadline);
+    fclose($lock);
+    throw new \Exception(__('Une connexion Ajax est déjà en cours. Réessayez dans quelques instants.', __FILE__));
+  }
+
+  private static function getSession($_rejectedToken = null) {
+    $lock = self::lockSession();
+    try {
+      // Reload both cache and persistent configuration after waiting for another process.
+      $sessionToken = cache::byKey('ajaxSystem::sessionToken')->getValue('');
+      $userId = config::byKey('userId', 'ajaxSystem', '', true);
+      if (is_string($sessionToken) && trim($sessionToken) !== '' && $sessionToken !== $_rejectedToken && $userId !== '') {
+        return array('userId' => $userId, 'sessionToken' => $sessionToken);
+      }
+      cache::delete('ajaxSystem::sessionToken');
+      $refreshToken = config::byKey('refreshToken', 'ajaxSystem', '', true);
+      if (trim($userId) === '' || trim($refreshToken) === '') {
+        throw new \Exception(__('Connexion Ajax absente. Reconnectez-vous au compte Ajax depuis la configuration du plugin.', __FILE__));
+      }
+      try {
+        $data = self::request('/refresh', array('userId' => $userId, 'refreshToken' => $refreshToken), 'POST');
+      } catch (\Exception $e) {
+        if (self::isSessionError(array('error' => $e->getMessage())) || preg_match('/wrong session refresh token|invalid refresh token|refresh token.*expired/i', $e->getMessage())) {
+          $message = __('Session Ajax expirée ou révoquée. Reconnectez-vous au compte Ajax depuis la configuration du plugin (Plugins -> Gestion des plugins -> Ajax Systems -> Se connecter). Sans double authentification, Ajax limite la session à 7 jours ; avec la double authentification, elle dure 1 an.', __FILE__);
+          message::add('ajaxSystem', $message, '', self::SESSION_EXPIRED_MESSAGE);
+          throw new \Exception($message . ' ' . $e->getMessage());
+        }
+        throw $e;
+      }
+      self::validateSession($data);
+      config::save('refreshToken', $data['refreshToken'], 'ajaxSystem');
+      cache::set('ajaxSystem::sessionToken', $data['sessionToken'], 60 * 14);
+      log::add('ajaxSystem', 'debug', '[refreshToken] Session Ajax renouvelée');
+      return array('userId' => $userId, 'sessionToken' => $data['sessionToken']);
+    } finally {
+      flock($lock, LOCK_UN);
+      fclose($lock);
+    }
+  }
+
+  private static function validateSession($_data, $_login = false) {
+    foreach ($_login ? array('userId', 'refreshToken', 'sessionToken') : array('refreshToken', 'sessionToken') as $key) {
+      if (!isset($_data[$key]) || !is_string($_data[$key]) || trim($_data[$key]) === '') {
+        throw new \Exception(__('Réponse Ajax incomplète : jetons de connexion invalides. Réessayez de vous connecter depuis la configuration du plugin.', __FILE__));
+      }
+    }
   }
 
   public static function start() {
@@ -91,6 +242,8 @@ class ajaxSystem extends eqLogic {
   }
 
   public static function refreshAllData() {
+    // Runs in the background (it already waits between equipments): it can wait for the cloud rate limit.
+    self::$rateLimitWait = self::RATE_LIMIT_WAIT;
     foreach (eqLogic::byType('ajaxSystem', true) as $eqLogic) {
       try {
         sleep(rand(10, 60));
@@ -107,107 +260,214 @@ class ajaxSystem extends eqLogic {
     }
   }
 
-  public static function login($_username, $_password) {
+  public static function login($_username, $_password, $_totp = '') {
     if (trim(network::getNetworkAccess('external')) == '') {
       throw new Exception(__('URL d\'accès externe de votre Jeedom invalide. Merci de la configurer dans Réglage -> Système -> Configuration puis onglet Réseaux'));
     }
-    $data = self::request('/login', array(
+    $totp = preg_replace('/\s+/', '', (string) $_totp);
+    if ($totp !== '' && !preg_match('/^[0-9]{4,6}$/', $totp)) {
+      throw new Exception(__('Le code de double authentification doit comporter de 4 à 6 chiffres.', __FILE__));
+    }
+    $payload = array(
       'login' => $_username,
-      'passwordHash' => $_password,
+      // Ajax API: never send the plaintext password, only its SHA-256 (hex) digest.
+      'passwordHash' => hash('sha256', (string) $_password),
       'userRole' => 'USER',
       'apikey' => jeedom::getApiKey('ajaxSystem'),
       'url' => network::getNetworkAccess('external')
-    ), 'POST');
-    log::add('ajaxSystem', 'debug', '[login] ' . json_encode($data));
-    config::save('refreshToken', $data['refreshToken'], 'ajaxSystem');
-    config::save('userId', $data['userId'], 'ajaxSystem');
-    cache::set('ajaxSystem::sessionToken', $data['sessionToken'], 60 * 14);
+    );
+    if ($totp !== '') {
+      $payload['totp'] = $totp;
+    }
+    $lock = self::lockSession();
+    try {
+      try {
+        // Never retried: a 2FA code is single use and repeated failures lock the Ajax account.
+        $data = self::request('/login', $payload, 'POST');
+      } catch (ajaxSystemApiException $e) {
+        throw new Exception(self::loginErrorHint($e->getMessage(), $totp !== '') . ' ' . $e->getMessage(), $e->getCode(), $e);
+      }
+      self::validateSession($data, true);
+      config::save('refreshToken', $data['refreshToken'], 'ajaxSystem');
+      config::save('userId', $data['userId'], 'ajaxSystem');
+      cache::set('ajaxSystem::sessionToken', $data['sessionToken'], 60 * 14);
+      message::removeAll('ajaxSystem', self::SESSION_EXPIRED_MESSAGE);
+      log::add('ajaxSystem', 'debug', '[login] Session Ajax enregistrée' . ($totp !== '' ? ' (double authentification)' : ''));
+    } finally {
+      flock($lock, LOCK_UN);
+      fclose($lock);
+    }
+  }
+
+  private static function loginErrorHint($_message, $_withTotp) {
+    if (preg_match('/\b423\b|locked|too many|blocked/i', $_message)) {
+      return __('Compte Ajax temporairement bloqué après plusieurs tentatives : patientez quelques minutes avant de réessayer.', __FILE__);
+    }
+    if ($_withTotp) {
+      return __('Connexion refusée : vérifiez vos identifiants et que le code de double authentification est encore valide (il change toutes les 30 secondes).', __FILE__);
+    }
+    return __('Connexion refusée : vérifiez vos identifiants. Si la double authentification est activée sur votre compte Ajax, renseignez aussi le code à 6 chiffres de votre application d\'authentification.', __FILE__);
   }
 
   public static function refreshToken() {
-    $data = self::request('/refresh', array(
-      'userId' => config::byKey('userId', 'ajaxSystem'),
-      'refreshToken' => config::byKey('refreshToken', 'ajaxSystem')
-    ), 'POST');
-    log::add('ajaxSystem', 'debug', '[refreshToken] ' . json_encode($data));
-    if ($data['refreshToken'] == '') {
-      log::add('ajaxSystem', 'debug', '[refreshToken] Empty refresh token, retry in 5s');
-      sleep(5);
-      $data = self::request('/refresh', array(
-        'userId' => config::byKey('userId', 'ajaxSystem'),
-        'refreshToken' => config::byKey('refreshToken', 'ajaxSystem')
-      ), 'POST');
-      log::add('ajaxSystem', 'debug', '[refreshToken] ' . json_encode($data));
+    $session = self::getSession();
+    return $session['sessionToken'];
+  }
+
+  public static function byGroupId($_hubId, $_groupId) {
+    $eqLogic = eqLogic::byLogicalId($_hubId . '_' . $_groupId, 'ajaxSystem');
+    if (is_object($eqLogic)) {
+      return $eqLogic;
     }
-    if ($data['refreshToken'] == '') {
-      throw new Exception(__('Impossible de mettre à jour les tokens d\'accès, refresh token vide : ', __FILE__) . json_encode($data));
+    $eqLogic = eqLogic::byLogicalId($_groupId, 'ajaxSystem');
+    if (is_object($eqLogic) && $eqLogic->getConfiguration('type') == 'group' && $eqLogic->getConfiguration('hub_id') == $_hubId) {
+      return $eqLogic;
     }
-    config::save('refreshToken', $data['refreshToken'], 'ajaxSystem');
-    cache::set('ajaxSystem::sessionToken', $data['sessionToken'], 60 * 14);
-    return $data['sessionToken'];
+    return null;
+  }
+
+  // Called from the UI: the synchronization runs in a one-time cron so it can wait for the cloud rate limit.
+  public static function startSync() {
+    $cron = cron::byClassAndFunction('ajaxSystem', 'syncInBackground');
+    if (is_object($cron) && $cron->running()) {
+      return;
+    }
+    if (!is_object($cron)) {
+      $cron = new cron();
+    }
+    $cron->setClass('ajaxSystem');
+    $cron->setFunction('syncInBackground');
+    $cron->setOnce(1);
+    $cron->setTimeout(30);
+    // Schedule includes the year and the last run is this minute: the cron master never starts it a second time.
+    $cron->setSchedule(cron::convertDateToCron(strtotime('now')));
+    $cron->setLastRun(date('Y-m-d H:i:s'));
+    $cron->save();
+    self::setSyncState('running');
+    $cron->run();
+  }
+
+  public static function syncInBackground() {
+    self::$rateLimitWait = self::RATE_LIMIT_WAIT;
+    try {
+      self::sync();
+      self::setSyncState('ok');
+    } catch (\Throwable $e) {
+      self::setSyncState('error', $e->getMessage());
+      // The page may have been closed: keep the result in the log and the message center.
+      log::add('ajaxSystem', 'error', __('Synchronisation : ', __FILE__) . $e->getMessage(), 'ajaxSystem::sync');
+    }
+  }
+
+  public static function getSyncState() {
+    $state = json_decode((string) cache::byKey(self::SYNC_STATE)->getValue(''), true);
+    if (!is_array($state) || !isset($state['state'])) {
+      return array('state' => 'none', 'message' => '');
+    }
+    if ($state['state'] == 'running') {
+      $cron = cron::byClassAndFunction('ajaxSystem', 'syncInBackground');
+      // Give the background process time to start before deciding it died (cron timeout, PHP fatal error...).
+      if ((!is_object($cron) || !$cron->running()) && time() - $state['time'] > 30) {
+        return array('state' => 'error', 'message' => __('La synchronisation s\'est arrêtée sans résultat, voir le log ajaxSystem.', __FILE__));
+      }
+    }
+    return array('state' => $state['state'], 'message' => isset($state['message']) ? $state['message'] : '');
+  }
+
+  private static function setSyncState($_state, $_message = '') {
+    cache::set(self::SYNC_STATE, json_encode(array('state' => $_state, 'message' => $_message, 'time' => time())), 24 * 3600);
   }
 
   public static function sync() {
     $hubs = self::request('/user/{userId}/hubs');
     log::add('ajaxSystem', 'debug', json_encode($hubs));
+    $failures = 0;
     foreach ($hubs as $hub) {
-      $hub_info = self::request('/user/{userId}/hubs/' . $hub['hubId']);
-      log::add('ajaxSystem', 'debug', json_encode($hub_info));
-      $eqLogic = eqLogic::byLogicalId($hub['hubId'], 'ajaxSystem');
+      try {
+        self::syncHub($hub, $failures);
+      } catch (\Exception $e) {
+        log::add('ajaxSystem', 'warning', __('Synchronisation interrompue pour le hub ', __FILE__) . $hub['hubId'] . ' : ' . $e->getMessage());
+        $failures++;
+      }
+    }
+    if ($failures > 0) {
+      throw new \Exception(__('Synchronisation terminée avec des erreurs, voir le log ajaxSystem. Nombre d\'erreurs : ', __FILE__) . $failures);
+    }
+  }
+
+  // $_failures is passed by reference so device failures are still counted when the hub itself fails afterwards.
+  private static function syncHub($hub, &$_failures) {
+    $hub_info = self::request('/user/{userId}/hubs/' . $hub['hubId']);
+    log::add('ajaxSystem', 'debug', json_encode($hub_info));
+    $eqLogic = eqLogic::byLogicalId($hub['hubId'], 'ajaxSystem');
+    if (!is_object($eqLogic)) {
+      $eqLogic = new ajaxSystem();
+      $eqLogic->setEqType_name('ajaxSystem');
+      $eqLogic->setIsEnable(1);
+      $eqLogic->setName($hub_info['name']);
+      $eqLogic->setCategory('security', 1);
+      $eqLogic->setIsVisible(1);
+    }
+    $eqLogic->setConfiguration('type', 'hub');
+    $eqLogic->setConfiguration('color', $hub_info['color']);
+    $eqLogic->setConfiguration('device', $hub_info['hubSubtype']);
+    $eqLogic->setConfiguration('ip', $hub_info['ethernet']['ip']);
+    $eqLogic->setConfiguration('firmware', $hub_info['firmware']['version']);
+    $eqLogic->setLogicalId($hub['hubId']);
+    $eqLogic->save();
+    $eqLogic->refreshData();
+
+    $devices = self::request('/user/{userId}/hubs/' . $hub['hubId'] . '/devices');
+    log::add('ajaxSystem', 'debug', json_encode($devices));
+    foreach ($devices as $device) {
+      if (!isset($device['id'])) {
+            continue;
+      }
+      $eqLogic = eqLogic::byLogicalId($device['id'], 'ajaxSystem');
+      try {
+        $device_info = self::request('/user/{userId}/hubs/' . $hub['hubId'] . '/devices/' . $device['id']);
+      } catch (\Exception $e) {
+        // One unreadable device must not stop the synchronization of the remaining devices, groups and hubs.
+        log::add('ajaxSystem', 'warning', __('Impossible de récupérer l\'équipement ', __FILE__) . $device['id'] . (isset($device['deviceName']) ? ' (' . $device['deviceName'] . ')' : '') . ' : ' . $e->getMessage());
+        $device_info = null;
+        $_failures++;
+      }
+      usleep(200000);
+      if(!isset($device_info['deviceName']) || $device_info['deviceName'] == ''){
+        continue;
+      }
       if (!is_object($eqLogic)) {
         $eqLogic = new ajaxSystem();
         $eqLogic->setEqType_name('ajaxSystem');
         $eqLogic->setIsEnable(1);
-        $eqLogic->setName($hub_info['name']);
+        $eqLogic->setName($device_info['deviceName']);
         $eqLogic->setCategory('security', 1);
         $eqLogic->setIsVisible(1);
       }
-      $eqLogic->setConfiguration('type', 'hub');
-      $eqLogic->setConfiguration('color', $hub_info['color']);
-      $eqLogic->setConfiguration('device', $hub_info['hubSubtype']);
-      $eqLogic->setConfiguration('ip', $hub_info['ethernet']['ip']);
-      $eqLogic->setConfiguration('firmware', $hub_info['firmware']['version']);
-      $eqLogic->setLogicalId($hub['hubId']);
+      $eqLogic->setConfiguration('hub_id', $hub['hubId']);
+      $eqLogic->setConfiguration('type', 'device');
+      $eqLogic->setConfiguration('color', $device_info['color']);
+      $eqLogic->setConfiguration('device', $device_info['deviceType']);
+      $eqLogic->setConfiguration('firmware', $device_info['firmwareVersion']);
+      $eqLogic->setLogicalId($device['id']);
       $eqLogic->save();
-      $eqLogic->refreshData();
+      $eqLogic->refreshData($device_info);
+    }
 
-      $devices = self::request('/user/{userId}/hubs/' . $hub['hubId'] . '/devices');
-      log::add('ajaxSystem', 'debug', json_encode($devices));
-      foreach ($devices as $device) {
-        if (!isset($device['id'])) {
-              continue;
-        }
-        $eqLogic = eqLogic::byLogicalId($device['id'], 'ajaxSystem');
-        $device_info = self::request('/user/{userId}/hubs/' . $hub['hubId'] . '/devices/' . $device['id']);
-        usleep(200000);
-        if(!isset($device_info['deviceName']) || $device_info['deviceName'] == ''){
-          continue;
-        }
-        if (!is_object($eqLogic)) {
-          $eqLogic = new ajaxSystem();
-          $eqLogic->setEqType_name('ajaxSystem');
-          $eqLogic->setIsEnable(1);
-          $eqLogic->setName($device_info['deviceName']);
-          $eqLogic->setCategory('security', 1);
-          $eqLogic->setIsVisible(1);
-        }
-        $eqLogic->setConfiguration('hub_id', $hub['hubId']);
-        $eqLogic->setConfiguration('type', 'device');
-        $eqLogic->setConfiguration('color', $device_info['color']);
-        $eqLogic->setConfiguration('device', $device_info['deviceType']);
-        $eqLogic->setConfiguration('firmware', $device_info['firmwareVersion']);
-        $eqLogic->setLogicalId($device['id']);
-        $eqLogic->save();
-        $eqLogic->refreshData($device_info);
-      }
-
-      $groups = self::request('/user/{userId}/hubs/' . $hub['hubId'] . '/groups');
-      log::add('ajaxSystem', 'debug', json_encode($groups));
+    $groups = self::request('/user/{userId}/hubs/' . $hub['hubId'] . '/groups');
+    log::add('ajaxSystem', 'debug', json_encode($groups));
+    if (!is_array($groups)) {
+      log::add('ajaxSystem', 'warning', __('Impossible de récupérer les groupes pour le hub ', __FILE__) . $hub['hubId'] . ' : ' . json_encode($groups));
+    } else {
       foreach ($groups as $group) {
         if($group['groupName'] == ''){
           continue;
         }
-        $eqLogic = eqLogic::byLogicalId($group['id'], 'ajaxSystem');
+        $groupLogicalId = $hub['hubId'] . '_' . $group['id'];
+        $eqLogic = self::byGroupId($hub['hubId'], $group['id']);
+        if (is_object($eqLogic) && $eqLogic->getLogicalId() != $groupLogicalId) {
+          log::add('ajaxSystem', 'info', __('Migration du groupe ', __FILE__) . $group['groupName'] . ' vers le nouveau logicalId ' . $groupLogicalId);
+        }
         if (!is_object($eqLogic)) {
           $eqLogic = new ajaxSystem();
           $eqLogic->setEqType_name('ajaxSystem');
@@ -219,7 +479,8 @@ class ajaxSystem extends eqLogic {
         $eqLogic->setConfiguration('hub_id', $hub['hubId']);
         $eqLogic->setConfiguration('type', 'group');
         $eqLogic->setConfiguration('device', 'group');
-        $eqLogic->setLogicalId($group['id']);
+        $eqLogic->setConfiguration('group_id', $group['id']);
+        $eqLogic->setLogicalId($groupLogicalId);
         $eqLogic->save();
         $eqLogic->refreshData($group);
       }
@@ -295,6 +556,22 @@ class ajaxSystem extends eqLogic {
       if ($this->getConfiguration('type') == 'device') {
         $datas = self::request('/user/{userId}/hubs/' . $this->getConfiguration('hub_id') . '/devices/' . $this->getLogicalId());
       }
+      if ($this->getConfiguration('type') == 'group') {
+        $groupId = $this->getConfiguration('group_id', $this->getLogicalId());
+        $allGroups = self::request('/user/{userId}/hubs/' . $this->getConfiguration('hub_id') . '/groups');
+        $datas = null;
+        if (is_array($allGroups)) {
+          foreach ($allGroups as $g) {
+            if (isset($g['id']) && $g['id'] == $groupId) {
+              $datas = $g;
+              break;
+            }
+          }
+        }
+        if ($datas === null) {
+          return;
+        }
+      }
     }else{
       $datas = $_data;
     }
@@ -325,7 +602,7 @@ class ajaxSystem extends eqLogic {
     if($batteryChargeLevel != '-1'){
       //Au niveau de l'équipement
       $this->batteryStatus($batteryChargeLevel);
-      $this->checkAndUpdateCmd('battery::chargeLevelPercentage', $value);
+      $this->checkAndUpdateCmd('battery::chargeLevelPercentage', $batteryChargeLevel);
     }
   }
 
@@ -400,15 +677,20 @@ class ajaxSystemCmd extends cmd {
       log::add('ajaxSystem','debug','Command send to ajax : '.json_encode($command));
       ajaxSystem::request('/user/{userId}/hubs/' . $eqLogic->getConfiguration('hub_id') . '/devices/' . $eqLogic->getLogicalId() . '/command', $command, 'POST');
     } else if ($eqLogic->getConfiguration('type') == 'group') {
+      $groupId = $eqLogic->getConfiguration('group_id', $eqLogic->getLogicalId());
       if ($this->getLogicalId() == 'ARM') {
-        ajaxSystem::request('/user/{userId}/hubs/' . $eqLogic->getConfiguration('hub_id') . '/groups/' . $eqLogic->getLogicalId()  . '/commands/arming', array('command' => 'ARM', 'ignoreProblems' => true), 'PUT');
+        ajaxSystem::request('/user/{userId}/hubs/' . $eqLogic->getConfiguration('hub_id') . '/groups/' . $groupId  . '/commands/arming', array('command' => 'ARM', 'ignoreProblems' => true), 'PUT');
       } else if ($this->getLogicalId() == 'DISARM') {
-        ajaxSystem::request('/user/{userId}/hubs/' . $eqLogic->getConfiguration('hub_id') . '/groups/' . $eqLogic->getLogicalId() . '/commands/arming', array('command' => 'DISARM', 'ignoreProblems' => true), 'PUT');
+        ajaxSystem::request('/user/{userId}/hubs/' . $eqLogic->getConfiguration('hub_id') . '/groups/' . $groupId . '/commands/arming', array('command' => 'DISARM', 'ignoreProblems' => true), 'PUT');
       } else if ($this->getLogicalId() == 'NIGHT_MODE') {
-        ajaxSystem::request('/user/{userId}/hubs/' . $eqLogic->getConfiguration('hub_id') . '/groups/' . $eqLogic->getLogicalId() . '/commands/arming', array('command' => 'NIGHT_MODE_ON', 'ignoreProblems' => true), 'PUT');
+        ajaxSystem::request('/user/{userId}/hubs/' . $eqLogic->getConfiguration('hub_id') . '/groups/' . $groupId . '/commands/arming', array('command' => 'NIGHT_MODE_ON', 'ignoreProblems' => true), 'PUT');
       }
     }
   }
 
   /*     * **********************Getteur Setteur*************************** */
+}
+
+/** Ajax (or the Jeedom cloud) answered with an explicit error, as opposed to a transport failure. */
+class ajaxSystemApiException extends Exception {
 }

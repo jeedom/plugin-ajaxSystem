@@ -27,13 +27,17 @@ try {
   ajax::init();
   
   if (init('action') == 'login') {
-    ajaxSystem::login(init('username'),init('password'));
+    ajaxSystem::login(init('username'), init('password'), init('totp'));
     ajax::success();
   }
   
   if (init('action') == 'sync') {
-    ajaxSystem::sync();
+    ajaxSystem::startSync();
     ajax::success();
+  }
+
+  if (init('action') == 'syncState') {
+    ajax::success(ajaxSystem::getSyncState());
   }
   
   throw new Exception(__('Aucune méthode correspondante à : ', __FILE__) . init('action'));

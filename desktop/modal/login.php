@@ -37,6 +37,14 @@ if (!isConnect('admin')) {
       </div>
     </div>
     <div class="form-group">
+      <label class="col-sm-2 control-label">{{Code 2FA}}
+        <sup><i class="fas fa-question-circle tooltips" title="{{Uniquement si la double authentification est activée sur votre compte Ajax : code à 6 chiffres de votre application d'authentification. Saisissez-le en dernier, il change toutes les 30 secondes.}}"></i></sup>
+      </label>
+      <div class="col-sm-3">
+        <input type="text" class="form-control" id="in_ajaxSystemLogin_totp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="{{Optionnel (6 chiffres)}}" />
+      </div>
+    </div>
+    <div class="form-group">
       <label class="col-sm-2 control-label"></label>
       <div class="col-sm-7">
         <a class="btn btn-success" id="bt_validateLoginToAjaxSystem">{{Valider}}</a>
@@ -53,19 +61,32 @@ if (!isConnect('admin')) {
       data: {
         action: "login",
         username: $('#in_ajaxSystemLogin_username').value(),
-        password: $('#in_ajaxSystemLogin_password').value()
+        password: $('#in_ajaxSystemLogin_password').value(),
+        totp: $('#in_ajaxSystemLogin_totp').value()
       },
       dataType: 'json',
       error: function(request, status, error) {
         handleAjaxError(request, status, error);
       },
       success: function(data) {
+        // A 2FA code is single use: never resubmit it.
+        $('#in_ajaxSystemLogin_totp').value('');
         if (data.state != 'ok') {
           $('#div_ajaxSystemLoginAlert').showAlert({
             message: data.result,
             level: 'danger'
           });
           return;
+        }
+        // Close the login dialog, then notify on the page (closing a jeeDialog clears its toasts).
+        var dialog = document.getElementById('div_ajaxSystemLoginAlert')?.closest('div.jeeDialog')
+        if (dialog && dialog._jeeDialog) {
+          dialog._jeeDialog.close()
+          jeedomUtils.showAlert({
+            message: '{{Connexion à Ajax réussie. Vous pouvez maintenant synchroniser vos équipements.}}',
+            level: 'success'
+          })
+          return
         }
         $('#div_ajaxSystemLoginAlert').showAlert({
           message: '{{Connexion réussie}}',
