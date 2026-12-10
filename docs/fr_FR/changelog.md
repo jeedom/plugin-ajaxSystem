@@ -4,6 +4,8 @@
 >
 >Pour rappel s'il n'y a pas d'information sur la mise à jour, c'est que celle-ci concerne uniquement de la mise à jour de documentation, de traduction ou de texte
 
+# 10/12/2026
+
 - Prise en charge de la double authentification (2FA) des comptes Ajax lors de la connexion
 - Le mot de passe Ajax n'est plus transmis en clair (empreinte SHA-256, comme l'exige l'API Ajax)
 - Message dans le centre de messages quand la session Ajax expire (7 jours sans double authentification, 1 an avec)
