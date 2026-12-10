@@ -4,16 +4,21 @@
         "Aucune méthode correspondante à : ": "Aucune méthode correspondante à :"
     },
     "plugins\/ajaxSystem\/core\/class\/ajaxSystem.class.php": {
+        "Compte Ajax temporairement bloqué après plusieurs tentatives : patientez quelques minutes avant de réessayer.": "L'account Ajax è stato temporaneamente bloccato a seguito di diversi tentativi: attendere qualche minuto prima di riprovare.",
         "Connexion Ajax absente. Reconnectez-vous au compte Ajax depuis la configuration du plugin.": "Connessione Ajax assente. Riconnettiti all'account Ajax dalla configurazione del plugin.",
+        "Connexion refusée : vérifiez vos identifiants et que le code de double authentification est encore valide (il change toutes les 30 secondes).": "Accesso negato: controlla le tue credenziali e verifica che il codice di autenticazione a due fattori sia ancora valido (cambia ogni 30 secondi).",
+        "Connexion refusée : vérifiez vos identifiants. Si la double authentification est activée sur votre compte Ajax, renseignez aussi le code à 6 chiffres de votre application d\\'authentification.": "Accesso negato: controlla le tue credenziali. Se sul tuo account Ajax è attiva l'autenticazione a due fattori, inserisci anche il codice a 6 cifre della tua app di autenticazione.",
         "Echec de la requête à Ajax System : ": "Errore nella richiesta al sistema Ajax: ",
         "Erreur lors de la mise à jour des données de :": "Erreur lors de la mise à jour des données de :",
         "Erreur lors de la requete à Ajax System : ": "Erreur lors de la requete à Ajax System :",
         "Impossible de récupérer les groupes pour le hub ": "Impossibile recuperare i gruppi per l'hub ",
         "Impossible de verrouiller la session Ajax": "Impossibile bloccare la sessione Ajax",
+        "Le code de double authentification doit comporter de 4 à 6 chiffres.": "Il codice di doppia autenticazione deve essere composto da 4 a 6 cifre.",
+        "Le service Cloud doit utiliser HTTPS.": "Il servizio cloud deve utilizzare il protocollo HTTPS.",
         "Migration du groupe ": "Migrazione del gruppo ",
         "Réponse Ajax incomplète : jetons de connexion invalides. Réessayez de vous connecter depuis la configuration du plugin.": "Risposta Ajax incompleta: token di connessione non validi. Riprovare ad accedere dalla configurazione del plugin.",
         "Réponse JSON invalide pour la requête à Ajax System : ": "Risposta JSON non valida per la richiesta inviata ad Ajax System: ",
-        "Session Ajax expirée ou révoquée. Reconnectez-vous au compte Ajax depuis la configuration du plugin.": "Sessione Ajax scaduta o revocata. Effettua nuovamente l'accesso all'account Ajax dalle impostazioni del plugin.",
+        "Session Ajax expirée ou révoquée. Reconnectez-vous au compte Ajax depuis la configuration du plugin (Plugins -> Gestion des plugins -> Ajax Systems -> Se connecter). Sans double authentification, Ajax limite la session à 7 jours ; avec la double authentification, elle dure 1 an.": "Sessione Ajax scaduta o revocata. Effettua nuovamente l'accesso all'account Ajax dalle impostazioni del plugin (Plugin -> Gestione plugin -> Ajax Systems -> Accedi). Senza autenticazione a due fattori, Ajax limita la durata della sessione a 7 giorni; con l'autenticazione a due fattori, la sessione dura 1 anno.",
         "Une connexion Ajax est déjà en cours. Réessayez dans quelques instants.": "È già in corso una connessione Ajax. Riprovare tra qualche istante."
     },
     "plugins\/ajaxSystem\/core\/php\/jeeAjaxSystem.php": {
@@ -35,9 +40,13 @@
     },
     "plugins\/ajaxSystem\/desktop\/modal\/login.php": {
         "401 - Accès non autorisé": "401 - Accès non autorisé",
+        "Code 2FA": "Codice 2FA",
         "Connexion réussie": "Connexion réussie",
+        "Connexion à Ajax réussie. Vous pouvez maintenant synchroniser vos équipements.": "Connessione ad Ajax riuscita. Ora è possibile sincronizzare i propri dispositivi.",
         "Mot de passe": "Mot de passe",
         "Nom d'utilisateur (email)": "Nom d'utilisateur (email)",
+        "Optionnel (6 chiffres)": "Opzionale (6 cifre)",
+        "Uniquement si la double authentification est activée sur votre compte Ajax : code à 6 chiffres de votre application d'authentification. Saisissez-le en dernier, il change toutes les 30 secondes.": "Solo se la doppia autenticazione è attivata sul tuo account Ajax: codice a 6 cifre della tua app di autenticazione. Inseriscilo per ultimo, poiché cambia ogni 30 secondi.",
         "Valider": "Valider"
     },
     "plugins\/ajaxSystem\/desktop\/php\/ajaxSystem.php": {
