@@ -33,12 +33,13 @@ $('.eqLogicAttr[data-l1key=configuration][data-l2key=color]').on('change',functi
   $('#img_ajaxSystemModel').attr('src','plugins/ajaxSystem/core/config/devices/'+device+'_'+color+'.png');
 });
 
-$('#bt_syncEqLogic').off('click').on('click', function () {
+// The synchronization runs in the background (it may wait for the Jeedom cloud rate limit): poll its state.
+function ajaxSystemSyncRequest(_action, _success) {
   $.ajax({
     type: "POST",
     url: "plugins/ajaxSystem/core/ajax/ajaxSystem.ajax.php",
     data: {
-      action: "sync",
+      action: _action,
     },
     dataType: 'json',
     error: function(request, status, error) {
@@ -52,12 +53,39 @@ $('#bt_syncEqLogic').off('click').on('click', function () {
         });
         return;
       }
-      $('#div_alert').showAlert({
-        message: '{{Synchronisation réussie}}',
-        level: 'success'
-      });
-      window.location.reload();
+      _success(data.result);
     }
+  });
+}
+
+function ajaxSystemWaitSync() {
+  ajaxSystemSyncRequest('syncState', function(result) {
+    if (result.state == 'running') {
+      setTimeout(ajaxSystemWaitSync, 3000);
+      return;
+    }
+    if (result.state == 'error') {
+      $('#div_alert').showAlert({
+        message: result.message,
+        level: 'danger'
+      });
+      return;
+    }
+    $('#div_alert').showAlert({
+      message: '{{Synchronisation réussie}}',
+      level: 'success'
+    });
+    window.location.reload();
+  });
+}
+
+$('#bt_syncEqLogic').off('click').on('click', function () {
+  ajaxSystemSyncRequest('sync', function() {
+    $('#div_alert').showAlert({
+      message: '{{Synchronisation en cours. Si le cloud Jeedom limite les requêtes, elle attend 60 secondes avant de continuer : cela peut prendre quelques minutes.}}',
+      level: 'warning'
+    });
+    setTimeout(ajaxSystemWaitSync, 3000);
   });
 });
 

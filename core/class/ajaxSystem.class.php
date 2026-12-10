@@ -21,6 +21,14 @@ require_once __DIR__  . '/../../../../core/php/core.inc.php';
 
 class ajaxSystem extends eqLogic {
   const SESSION_EXPIRED_MESSAGE = 'ajaxSystem::sessionExpired';
+  const SYNC_STATE = 'ajaxSystem::syncState';
+  // The Jeedom cloud counts requests per IP over 60 s windows.
+  const RATE_LIMIT_WAIT = 60;
+  const RATE_LIMIT_RETRIES = 2;
+
+  // Seconds to wait before retrying a request refused by the cloud rate limit.
+  // 0 in web requests (the browser or proxy would time out first); background tasks set RATE_LIMIT_WAIT.
+  public static $rateLimitWait = 0;
   /*     * *************************Attributs****************************** */
 
   /*     * ***********************Methode static*************************** */
@@ -48,6 +56,7 @@ class ajaxSystem extends eqLogic {
   public static function request($_path, $_data = null, $_type = 'GET') {
     $authenticated = ($_path != '/login' && $_path != '/refresh');
     $session = $authenticated ? self::getSession() : null;
+    $rateLimited = 0;
     for ($attempt = 0; $attempt < 2; $attempt++) {
       $path = str_replace('{userId}', $authenticated ? $session['userId'] : '', $_path);
       $url = config::byKey('service::cloud::url') . '/service/ajaxSystem?path=' . urlencode($path);
@@ -102,6 +111,18 @@ class ajaxSystem extends eqLogic {
       if ($response === '') {
         return null;
       }
+      if (self::isRateLimited($response)) {
+        // The cloud refused the request before forwarding it to Ajax, so even a POST/PUT can be sent again.
+        // /login and /refresh do not wait: /refresh runs under the session lock that other processes wait for.
+        if ($authenticated && self::$rateLimitWait > 0 && $rateLimited < self::RATE_LIMIT_RETRIES) {
+          $rateLimited++;
+          log::add('ajaxSystem', 'info', __('Limite de requêtes du cloud Jeedom atteinte, nouvelle tentative dans ', __FILE__) . self::$rateLimitWait . 's : ' . $path);
+          sleep(self::$rateLimitWait);
+          $attempt--;
+          continue;
+        }
+        throw new \Exception(__('Trop de requêtes envoyées au cloud Jeedom, réessayez dans une minute : ', __FILE__) . $path);
+      }
       $return = json_decode($response, true);
       if (json_last_error() !== JSON_ERROR_NONE) {
         log::add('ajaxSystem', 'debug', '[request] ' . $path . ' : ' . json_last_error_msg() . ' (' . strlen($response) . ' octets) => ' . substr($response, 0, 200));
@@ -131,6 +152,12 @@ class ajaxSystem extends eqLogic {
       $_data[$key] = preg_match('/password|token|apikey|authorization|autorization|totp/i', (string) $key) ? '[masqué]' : self::redactSecrets($value);
     }
     return $_data;
+  }
+
+  // Plain-text 429 answer of the cloud rate limiter ("Too many requests, please try again later.").
+  private static function isRateLimited($_response) {
+    $response = ltrim((string) $_response);
+    return $response !== '' && $response[0] !== '{' && $response[0] !== '[' && stripos(substr($response, 0, 200), 'Too many requests') !== false;
   }
 
   private static function isSessionError($_error) {
@@ -215,6 +242,8 @@ class ajaxSystem extends eqLogic {
   }
 
   public static function refreshAllData() {
+    // Runs in the background (it already waits between equipments): it can wait for the cloud rate limit.
+    self::$rateLimitWait = self::RATE_LIMIT_WAIT;
     foreach (eqLogic::byType('ajaxSystem', true) as $eqLogic) {
       try {
         sleep(rand(10, 60));
@@ -295,6 +324,58 @@ class ajaxSystem extends eqLogic {
       return $eqLogic;
     }
     return null;
+  }
+
+  // Called from the UI: the synchronization runs in a one-time cron so it can wait for the cloud rate limit.
+  public static function startSync() {
+    $cron = cron::byClassAndFunction('ajaxSystem', 'syncInBackground');
+    if (is_object($cron) && $cron->running()) {
+      return;
+    }
+    if (!is_object($cron)) {
+      $cron = new cron();
+    }
+    $cron->setClass('ajaxSystem');
+    $cron->setFunction('syncInBackground');
+    $cron->setOnce(1);
+    $cron->setTimeout(30);
+    // Schedule includes the year and the last run is this minute: the cron master never starts it a second time.
+    $cron->setSchedule(cron::convertDateToCron(strtotime('now')));
+    $cron->setLastRun(date('Y-m-d H:i:s'));
+    $cron->save();
+    self::setSyncState('running');
+    $cron->run();
+  }
+
+  public static function syncInBackground() {
+    self::$rateLimitWait = self::RATE_LIMIT_WAIT;
+    try {
+      self::sync();
+      self::setSyncState('ok');
+    } catch (\Throwable $e) {
+      self::setSyncState('error', $e->getMessage());
+      // The page may have been closed: keep the result in the log and the message center.
+      log::add('ajaxSystem', 'error', __('Synchronisation : ', __FILE__) . $e->getMessage(), 'ajaxSystem::sync');
+    }
+  }
+
+  public static function getSyncState() {
+    $state = json_decode((string) cache::byKey(self::SYNC_STATE)->getValue(''), true);
+    if (!is_array($state) || !isset($state['state'])) {
+      return array('state' => 'none', 'message' => '');
+    }
+    if ($state['state'] == 'running') {
+      $cron = cron::byClassAndFunction('ajaxSystem', 'syncInBackground');
+      // Give the background process time to start before deciding it died (cron timeout, PHP fatal error...).
+      if ((!is_object($cron) || !$cron->running()) && time() - $state['time'] > 30) {
+        return array('state' => 'error', 'message' => __('La synchronisation s\'est arrêtée sans résultat, voir le log ajaxSystem.', __FILE__));
+      }
+    }
+    return array('state' => $state['state'], 'message' => isset($state['message']) ? $state['message'] : '');
+  }
+
+  private static function setSyncState($_state, $_message = '') {
+    cache::set(self::SYNC_STATE, json_encode(array('state' => $_state, 'message' => $_message, 'time' => time())), 24 * 3600);
   }
 
   public static function sync() {
