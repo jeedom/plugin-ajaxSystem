@@ -12,6 +12,8 @@
 - Correction du niveau de batterie du hub affiché à 1 % après un rafraîchissement
 - Meilleure gestion des groupes en multi-hub
 - Correction des mises à jour en temps réel des groupes et de leur migration sur les installations multi-hubs
+- La synchronisation continue malgré un équipement ou un hub illisible, et la réponse invalide est tracée dans le log
+- La synchronisation s'exécute en tâche de fond et attend 60 secondes quand le cloud Jeedom limite le nombre de requêtes, au lieu d'échouer
 - Correction du renouvellement des sessions Ajax lors de requêtes simultanées et après un refus du jeton de session
 - Meilleur diagnostic des erreurs de connexion, sans afficher les jetons dans les logs
 

@@ -32,8 +32,12 @@ try {
   }
   
   if (init('action') == 'sync') {
-    ajaxSystem::sync();
+    ajaxSystem::startSync();
     ajax::success();
+  }
+
+  if (init('action') == 'syncState') {
+    ajax::success(ajaxSystem::getSyncState());
   }
   
   throw new Exception(__('Aucune méthode correspondante à : ', __FILE__) . init('action'));

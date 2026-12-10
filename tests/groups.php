@@ -58,8 +58,23 @@ class config {
   public static function byKey($key, $plugin = 'core', $default = '', $fresh = false) { return 'fixture'; }
 }
 class cache {
-  public static function byKey($key) { return new self(); }
-  public function getValue($default = '') { return 'session-fixture'; }
+  public static $values = array();
+  private $key;
+  public static function byKey($key) { $cache = new self(); $cache->key = $key; return $cache; }
+  public function getValue($default = '') { return array_key_exists($this->key, self::$values) ? self::$values[$this->key] : ($this->key === 'ajaxSystem::sessionToken' ? 'session-fixture' : $default); }
+  public static function set($key, $value, $lifetime = 0) { self::$values[$key] = $value; }
+}
+class cron {
+  public static $saved = null;
+  public static $runs = 0;
+  public static $running = false;
+  public $values = array();
+  public static function byClassAndFunction($class, $function) { return self::$saved; }
+  public static function convertDateToCron($date) { return date('i H d m * Y', $date); }
+  public function __call($method, $arguments) { $this->values[substr($method, 3)] = $arguments[0]; }
+  public function save() { self::$saved = $this; }
+  public function running() { return self::$running; }
+  public function run() { self::$runs++; self::$running = true; }
 }
 class jeedom {
   public static function getTmpFolder($plugin) { global $testRoot; return $testRoot; }
@@ -71,6 +86,8 @@ class log {
 }
 class com_http {
   public static $responses = array();
+  public static $rawResponses = array();
+  public static $queued = array();
   public static $requests = array();
   private $path;
   private $method = 'GET';
@@ -84,6 +101,8 @@ class com_http {
   public function setPut($value) { $this->method = 'PUT'; $this->body = json_decode($value, true); }
   public function exec($timeout, $retries) {
     self::$requests[] = array($this->path, $this->method, $this->body);
+    if (!empty(self::$queued[$this->path])) { return array_shift(self::$queued[$this->path]); }
+    if (array_key_exists($this->path, self::$rawResponses)) { return self::$rawResponses[$this->path]; }
     if (!array_key_exists($this->path, self::$responses)) { throw new Exception('Unexpected API path: ' . $this->path); }
     return json_encode(self::$responses[$this->path]);
   }
@@ -112,6 +131,13 @@ function resetFixtures() {
   eqLogic::$objects = array();
   log::$entries = array();
   com_http::$requests = array();
+  com_http::$rawResponses = array();
+  com_http::$queued = array();
+  cache::$values = array();
+  cron::$saved = null;
+  cron::$runs = 0;
+  cron::$running = false;
+  ajaxSystem::$rateLimitWait = 0;
   com_http::$responses = array('/user/fixture/hubs' => array(array('hubId' => 'HUBA'), array('hubId' => 'HUBB')));
   foreach (array('HUBA', 'HUBB') as $hubId) {
     $path = '/user/fixture/hubs/' . $hubId;
@@ -186,6 +212,85 @@ $tests['callbacks route prefixed and legacy groups to the correct hub'] = functi
   check(isset($b->values['state']) && $b->values['state'] === 'DISARMED', 'Hub B group callback must be applied independently');
   check($legacy->values['state'] === 'NIGHT_MODE', 'Legacy group must accept only its own hub\'s callbacks');
   check($device->values['state'] === 7, 'Device callbacks must keep working');
+};
+function syncError() {
+  try { ajaxSystem::sync(); } catch (Exception $e) { return $e->getMessage(); }
+  return null;
+}
+function logged($level, $text) {
+  return count(array_filter(log::$entries, function ($entry) use ($level, $text) { return $entry[0] === $level && strpos($entry[1], $text) !== false; }));
+}
+$tests['unreadable device does not stop the synchronization'] = function () {
+  resetFixtures();
+  com_http::$responses['/user/fixture/hubs/HUBA/devices'] = array(array('id' => 'BROKEN', 'deviceName' => 'Fuite'), array('id' => 'GOOD', 'deviceName' => 'Porte'));
+  com_http::$rawResponses['/user/fixture/hubs/HUBA/devices/BROKEN'] = '<html>Bad gateway</html>';
+  com_http::$responses['/user/fixture/hubs/HUBA/devices/GOOD'] = array('deviceName' => 'Porte', 'color' => 'WHITE', 'deviceType' => 'DoorProtect', 'firmwareVersion' => '1');
+  $error = syncError();
+  check(is_object(eqLogic::byLogicalId('GOOD', 'ajaxSystem')), 'Devices after an unreadable one must still be synchronized');
+  check(!is_object(eqLogic::byLogicalId('BROKEN', 'ajaxSystem')), 'An unreadable device must not be created');
+  check(is_object(eqLogic::byLogicalId('HUBA_00000001', 'ajaxSystem')) && is_object(eqLogic::byLogicalId('HUBB_00000001', 'ajaxSystem')), 'Groups of every hub must still be synchronized');
+  check(logged('warning', 'BROKEN (Fuite)') === 1, 'The unreadable device must be identified in a warning');
+  check(logged('debug', '<html>Bad gateway</html>') === 1, 'The start of the invalid response must be logged');
+  check($error !== null && substr($error, -3) === ': 1', 'The synchronization must still report its error count');
+};
+$tests['failure of one hub does not stop the other hubs'] = function () {
+  resetFixtures();
+  com_http::$responses['/user/fixture/hubs/HUBA/devices'] = array(array('id' => 'BROKEN', 'deviceName' => 'Fuite'));
+  com_http::$rawResponses['/user/fixture/hubs/HUBA/devices/BROKEN'] = 'not json';
+  com_http::$rawResponses['/user/fixture/hubs/HUBA/groups'] = 'not json';
+  $error = syncError();
+  check(is_object(eqLogic::byLogicalId('HUBB_00000001', 'ajaxSystem')), 'The next hub must still be synchronized');
+  check(logged('warning', 'Synchronisation interrompue pour le hub HUBA') === 1, 'The failing hub must be identified in a warning');
+  check($error !== null && substr($error, -3) === ': 2', 'Device failures must still be counted when their hub fails afterwards');
+};
+$tests['cloud rate limit fails fast in web requests'] = function () {
+  resetFixtures();
+  com_http::$queued['/user/fixture/hubs'] = array('Too many requests, please try again later.');
+  $error = null;
+  try { ajaxSystem::request('/user/{userId}/hubs'); } catch (Exception $e) { $error = $e->getMessage(); }
+  check($error !== null && strpos($error, 'réessayez dans une minute') !== false, 'A rate-limited request must explain the cloud limit');
+  check(count(com_http::$requests) === 1, 'Web requests must not wait for the rate limit');
+};
+$tests['background requests wait for the cloud rate limit'] = function () {
+  resetFixtures();
+  ajaxSystem::$rateLimitWait = 1;
+  com_http::$queued['/user/fixture/hubs'] = array('Too many requests, please try again later.');
+  $hubs = ajaxSystem::request('/user/{userId}/hubs');
+  check(is_array($hubs) && count($hubs) === 2, 'The request must succeed after waiting');
+  check(count(com_http::$requests) === 2, 'The rate-limited request must be sent again once');
+  check(logged('info', 'nouvelle tentative dans 1s') === 1, 'The wait must be logged');
+};
+$tests['cloud rate limit retries are bounded'] = function () {
+  resetFixtures();
+  ajaxSystem::$rateLimitWait = 1;
+  com_http::$queued['/user/fixture/hubs'] = array_fill(0, 5, 'Too many requests, please try again later.');
+  $error = null;
+  try { ajaxSystem::request('/user/{userId}/hubs'); } catch (Exception $e) { $error = $e->getMessage(); }
+  check($error !== null && strpos($error, 'réessayez dans une minute') !== false, 'The request must fail after its retries');
+  check(count(com_http::$requests) === 3, 'A rate-limited request must be retried at most twice');
+};
+$tests['background synchronization records its result'] = function () {
+  resetFixtures();
+  ajaxSystem::syncInBackground();
+  check(ajaxSystem::$rateLimitWait === 60, 'The background synchronization must wait 60 s on the rate limit');
+  check(ajaxSystem::getSyncState()['state'] === 'ok', 'A successful synchronization must be reported');
+  resetFixtures();
+  com_http::$rawResponses['/user/fixture/hubs/HUBA/groups'] = 'not json';
+  ajaxSystem::syncInBackground();
+  $state = ajaxSystem::getSyncState();
+  check($state['state'] === 'error' && substr($state['message'], -3) === ': 1', 'A failed synchronization must report its error');
+  check(logged('error', 'Synchronisation : ') === 1, 'The error must stay visible if the page was closed');
+};
+$tests['synchronization starts one background task'] = function () {
+  resetFixtures();
+  ajaxSystem::startSync();
+  ajaxSystem::startSync();
+  check(cron::$runs === 1, 'A running synchronization must not be started twice');
+  check(cron::$saved->values['Once'] === 1 && cron::$saved->values['Function'] === 'syncInBackground', 'The synchronization must run in a one-time cron');
+  check(ajaxSystem::getSyncState()['state'] === 'running', 'The synchronization must be reported as running');
+  cron::$running = false;
+  cache::$values['ajaxSystem::syncState'] = json_encode(array('state' => 'running', 'message' => '', 'time' => time() - 60));
+  check(ajaxSystem::getSyncState()['state'] === 'error', 'A synchronization that died must not stay running forever');
 };
 
 $results = array();

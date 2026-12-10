@@ -75,6 +75,8 @@ Il faut depuis l'application Ajax :
 
 Une fois la configuration sur "Plugin" -> "Gestion de plugin" -> "Ajax System", il vous suffit de faire synchroniser, Jeedom va automatiquement créer tous les équipements Ajax reliés à votre compte Ajax. 
 
+La synchronisation s'exécute en tâche de fond : la page se recharge à la fin. Le cloud Jeedom limite le nombre de requêtes par minute ; sur une grosse installation, la synchronisation peut atteindre cette limite. Elle attend alors 60 secondes avant de continuer et peut donc prendre quelques minutes. Si vous quittez la page, elle se poursuit et une éventuelle erreur apparaît dans le centre de messages et le log `ajaxSystem`.
+
 ### Détecteur de mouvement
 
 Petite spécificité pour le détecteur de mouvement, celui-ci ne remonte pas la détection de mouvement en permanence. En effet il ne le remonte que lorsque l'alarme est active et par la commande Événement.
