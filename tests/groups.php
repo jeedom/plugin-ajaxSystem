@@ -208,15 +208,17 @@ $tests['unreadable device does not stop the synchronization'] = function () {
   check(is_object(eqLogic::byLogicalId('HUBA_00000001', 'ajaxSystem')) && is_object(eqLogic::byLogicalId('HUBB_00000001', 'ajaxSystem')), 'Groups of every hub must still be synchronized');
   check(logged('warning', 'BROKEN (Fuite)') === 1, 'The unreadable device must be identified in a warning');
   check(logged('debug', '<html>Bad gateway</html>') === 1, 'The start of the invalid response must be logged');
-  check($error !== null && strpos($error, '1') !== false, 'The synchronization must still report its error count');
+  check($error !== null && substr($error, -3) === ': 1', 'The synchronization must still report its error count');
 };
 $tests['failure of one hub does not stop the other hubs'] = function () {
   resetFixtures();
+  com_http::$responses['/user/fixture/hubs/HUBA/devices'] = array(array('id' => 'BROKEN', 'deviceName' => 'Fuite'));
+  com_http::$rawResponses['/user/fixture/hubs/HUBA/devices/BROKEN'] = 'not json';
   com_http::$rawResponses['/user/fixture/hubs/HUBA/groups'] = 'not json';
   $error = syncError();
   check(is_object(eqLogic::byLogicalId('HUBB_00000001', 'ajaxSystem')), 'The next hub must still be synchronized');
-  check(logged('warning', 'HUBA') === 1, 'The failing hub must be identified in a warning');
-  check($error !== null, 'The synchronization must report the failure');
+  check(logged('warning', 'Synchronisation interrompue pour le hub HUBA') === 1, 'The failing hub must be identified in a warning');
+  check($error !== null && substr($error, -3) === ': 2', 'Device failures must still be counted when their hub fails afterwards');
 };
 
 $results = array();

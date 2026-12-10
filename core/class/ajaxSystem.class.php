@@ -303,7 +303,7 @@ class ajaxSystem extends eqLogic {
     $failures = 0;
     foreach ($hubs as $hub) {
       try {
-        $failures += self::syncHub($hub);
+        self::syncHub($hub, $failures);
       } catch (\Exception $e) {
         log::add('ajaxSystem', 'warning', __('Synchronisation interrompue pour le hub ', __FILE__) . $hub['hubId'] . ' : ' . $e->getMessage());
         $failures++;
@@ -314,8 +314,8 @@ class ajaxSystem extends eqLogic {
     }
   }
 
-  private static function syncHub($hub) {
-    $failures = 0;
+  // $_failures is passed by reference so device failures are still counted when the hub itself fails afterwards.
+  private static function syncHub($hub, &$_failures) {
     $hub_info = self::request('/user/{userId}/hubs/' . $hub['hubId']);
     log::add('ajaxSystem', 'debug', json_encode($hub_info));
     $eqLogic = eqLogic::byLogicalId($hub['hubId'], 'ajaxSystem');
@@ -349,7 +349,7 @@ class ajaxSystem extends eqLogic {
         // One unreadable device must not stop the synchronization of the remaining devices, groups and hubs.
         log::add('ajaxSystem', 'warning', __('Impossible de récupérer l\'équipement ', __FILE__) . $device['id'] . (isset($device['deviceName']) ? ' (' . $device['deviceName'] . ')' : '') . ' : ' . $e->getMessage());
         $device_info = null;
-        $failures++;
+        $_failures++;
       }
       usleep(200000);
       if(!isset($device_info['deviceName']) || $device_info['deviceName'] == ''){
@@ -404,7 +404,6 @@ class ajaxSystem extends eqLogic {
         $eqLogic->refreshData($group);
       }
     }
-    return $failures;
   }
 
 
