@@ -8,12 +8,9 @@ on:
     branches:
       - beta
       - master
-      
-name : 'Test Plugin Jeedom'
+
+name : 'Full Workflows Plugin Jeedom'
 
 jobs:
-  codeLintGlobal:
-    uses: jeedom/workflows/.github/workflows/codeLintGlobal.yml@9e169a6105c07e7edbc4bb9f33f541dffe1a0021
-  php:
-    uses: jeedom/workflows/.github/workflows/php.yml@9e169a6105c07e7edbc4bb9f33f541dffe1a0021
-
+  plugin:
+    uses: jeedom/workflows/.github/workflows/plugin.yml@main
