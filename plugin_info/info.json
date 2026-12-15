@@ -33,8 +33,8 @@
 		"mobile",
 		"v4"
 	],
-	"changelog": "https://doc.jeedom.com/#language#/plugins/security/ajaxSystem/changelog",
-	"documentation": "https://doc.jeedom.com/#language#/plugins/security/ajaxSystem/",
-	"changelog_beta": "https://doc.jeedom.com/#language#/plugins/security/ajaxSystem/beta/changelog",
-	"documentation_beta": "https://doc.jeedom.com/#language#/plugins/security/ajaxSystem/beta"
+	"changelog": "https://doc.jeedom.com/plugins/security/ajaxSystem/#language#/changelog",
+	"documentation": "https://doc.jeedom.com/plugins/security/ajaxSystem/#language#/",
+	"changelog_beta": "https://doc.jeedom.com/plugins/security/ajaxSystem/beta/#language#/changelog",
+	"documentation_beta": "https://doc.jeedom.com/plugins/security/ajaxSystem/beta/#language#/"
 }
