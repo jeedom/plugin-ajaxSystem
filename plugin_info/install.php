@@ -34,6 +34,13 @@ function ajaxSystem_update() {
     if (is_object($cmd)) {
       $cmd->remove();
     }
+    // Ajax ne gère pas de mode nuit par groupe (il s'applique à toute la centrale) : la commande ne fonctionnait jamais
+    if ($eqLogic->getConfiguration('type') == 'group') {
+      $cmd = $eqLogic->getCmd('action', 'NIGHT_MODE');
+      if (is_object($cmd)) {
+        $cmd->remove();
+      }
+    }
   }
 }
 
